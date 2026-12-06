@@ -1,32 +1,15 @@
-[env]
-_.source = { path = ".config/mise/scripts/go-mod-env.sh", tools = true }
-
 [tasks."go:mod:tidy:relaxed"]
 description = "Run go mod tidy in relaxed mode"
 hide = true
-run = '''
-  set -e
-  if [ -z "${GO_MOD_COMPAT:-}" ]; then
-    echo >&2 "GO_MOD_COMPAT is empty. Ensure go.mod contains a Go version or set GO_MOD_COMPAT."
-    exit 1
-  fi
-  go mod tidy -e -compat="$GO_MOD_COMPAT"
-'''
+run = "go mod tidy -e"
 
 [tasks."go:mod:tidy:strict"]
 description = "Run go mod tidy in strict mode"
 hide = true
-run = '''
-  set -e
-  if [ -z "${GO_MOD_COMPAT:-}" ]; then
-    echo >&2 "GO_MOD_COMPAT is empty. Ensure go.mod contains a Go version or set GO_MOD_COMPAT."
-    exit 1
-  fi
-  go mod tidy -compat="$GO_MOD_COMPAT"
-'''
+run = "go mod tidy"
 
 [tasks."go:mod:tidy"]
-description = "Run go mod tidy using GO_MOD_COMPAT"
+description = "Run go mod tidy in relaxed and strict modes"
 run = [{ task = "go:mod:tidy:relaxed" }, { task = "go:mod:tidy:strict" }]
 
 [tasks."go:mod:lint"]
