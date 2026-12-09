@@ -236,6 +236,9 @@ fget link sync
 ```
 
 `config init` creates or updates `fget.yaml`; `catalog sync` creates or refreshes the active scope's owned `fget.catalog.yaml`.
+Repositories without an `origin` remote are skipped, and repositories that cannot be inspected are
+reported; neither loses its existing catalog locations, even with `--prune`. After an inspection
+failure the catalog is still saved, and the command lists the failed paths and exits non-zero.
 
 Projection directories can reuse the same `fget.yaml` format, or you can generate/update the
 `link:` block with `fget link init <tag...>`:

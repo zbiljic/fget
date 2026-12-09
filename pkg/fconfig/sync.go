@@ -30,6 +30,16 @@ type (
 	Inspector func(path string) (RepoMetadata, error)
 )
 
+// ErrSkipRepository is returned by an Inspector for a repository that cannot
+// be cataloged, such as one without an origin remote. Sync reports no error for
+// it and keeps any catalog locations already recorded at its path.
+var ErrSkipRepository = errors.New("repository cannot be cataloged")
+
+// ErrInspectionFailed is joined with the inspection errors that SyncCatalog
+// returns after updating the catalog from every repository it could inspect.
+// Catalog locations at the failed paths are kept, even with Prune.
+var ErrInspectionFailed = errors.New("some repositories could not be inspected")
+
 func SyncCatalog(
 	ctx context.Context,
 	catalog *Catalog,
@@ -60,9 +70,6 @@ func SyncCatalog(
 	if err != nil {
 		return err
 	}
-	if err := inspectionErrors(repos); err != nil {
-		return err
-	}
 
 	for _, root := range scannedRoots {
 		catalog.UpsertRoot(root, now)
@@ -74,8 +81,14 @@ func SyncCatalog(
 	}
 
 	seen := make(map[string]map[string]struct{}, len(paths))
+	uninspectedPaths := make(map[string]struct{})
 
 	for _, repo := range repos {
+		if !repo.OK {
+			uninspectedPaths[filepath.Clean(repo.Path)] = struct{}{}
+			continue
+		}
+
 		discoveredPath := repo.Path
 		repoMetadata := repo.Metadata
 		repoPath := filepath.Clean(repo.Path)
@@ -103,13 +116,32 @@ func SyncCatalog(
 	}
 
 	if opts.Prune {
+		keepUninspectedLocations(catalog, uninspectedPaths, seen)
 		catalog.PruneLocationsUnderRoots(scannedRoots, seen)
 	}
 	sort.Slice(catalog.Repos, func(i, j int) bool {
 		return catalog.Repos[i].ID < catalog.Repos[j].ID
 	})
 
-	return nil
+	return inspectionErrors(repos)
+}
+
+// keepUninspectedLocations marks catalog locations at paths that failed or were
+// skipped as seen, so pruning treats them as unknown rather than absent. A
+// damaged .git/config, for one, reads as a repository without an origin remote.
+func keepUninspectedLocations(catalog *Catalog, uninspectedPaths map[string]struct{}, seen map[string]map[string]struct{}) {
+	for _, repo := range catalog.Repos {
+		for _, location := range repo.Locations {
+			path := filepath.Clean(location.Path)
+			if _, uninspected := uninspectedPaths[path]; !uninspected {
+				continue
+			}
+			if seen[repo.ID] == nil {
+				seen[repo.ID] = make(map[string]struct{})
+			}
+			seen[repo.ID][path] = struct{}{}
+		}
+	}
 }
 
 type inspectedRepo struct {
@@ -193,6 +225,9 @@ func inspectRepos(
 
 func inspectRepoPath(path string, inspect Inspector) inspectedRepo {
 	repo, err := inspect(path)
+	if errors.Is(err, ErrSkipRepository) {
+		return inspectedRepo{Path: path}
+	}
 	if err != nil {
 		return inspectedRepo{
 			Path: path,
@@ -228,7 +263,8 @@ func inspectionErrors(repos []inspectedRepo) error {
 		return failures[i].Path < failures[j].Path
 	})
 
-	errs := make([]error, 0, len(failures))
+	errs := make([]error, 0, len(failures)+1)
+	errs = append(errs, ErrInspectionFailed)
 	for _, failure := range failures {
 		errs = append(errs, failure.Err)
 	}

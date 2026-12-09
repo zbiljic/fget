@@ -3,6 +3,7 @@ package fconfig
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -64,7 +65,18 @@ func TestInspectRepoPath(t *testing.T) {
 	}
 }
 
-func TestSyncCatalog_InspectionFailuresLeaveCatalogUnchanged(t *testing.T) {
+func TestInspectRepoPath_SkipsUncatalogableRepository(t *testing.T) {
+	t.Parallel()
+
+	got := inspectRepoPath("/repos/src/scratch", func(string) (RepoMetadata, error) {
+		return RepoMetadata{}, fmt.Errorf("no origin: %w", ErrSkipRepository)
+	})
+	if got != (inspectedRepo{Path: "/repos/src/scratch"}) {
+		t.Fatalf("inspectRepoPath() = %#v, want skipped result without error", got)
+	}
+}
+
+func TestSyncCatalog_InspectionFailuresKeepCatalogLocations(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -78,28 +90,30 @@ func TestSyncCatalog_InspectionFailuresLeaveCatalogUnchanged(t *testing.T) {
 		{
 			name: "single failure without prune",
 			paths: []string{
-				"/repos/src/unreadable",
+				"/repos/src/existing",
+				"/repos/src/healthy",
 			},
 			failed: map[string]error{
-				"/repos/src/unreadable": errors.New("permission denied"),
+				"/repos/src/existing": errors.New("permission denied"),
 			},
 			workers:   1,
-			wantOrder: []string{"/repos/src/unreadable"},
+			wantOrder: []string{"/repos/src/existing"},
 		},
 		{
 			name: "multiple failures with prune and workers",
 			paths: []string{
 				"/repos/src/zeta",
 				"/repos/src/healthy",
-				"/repos/src/alpha",
+				"/repos/src/existing",
+				"/repos/src/scratch",
 			},
 			failed: map[string]error{
-				"/repos/src/zeta":  errors.New("bad config"),
-				"/repos/src/alpha": errors.New("unreadable config"),
+				"/repos/src/zeta":     errors.New("bad config"),
+				"/repos/src/existing": errors.New("unreadable config"),
 			},
 			workers:   3,
 			prune:     true,
-			wantOrder: []string{"/repos/src/alpha", "/repos/src/zeta"},
+			wantOrder: []string{"/repos/src/existing", "/repos/src/zeta"},
 		},
 	}
 
@@ -110,6 +124,15 @@ func TestSyncCatalog_InspectionFailuresLeaveCatalogUnchanged(t *testing.T) {
 
 			oldRootScan := time.Date(2025, time.January, 2, 3, 4, 5, 0, time.UTC)
 			oldRepoSeen := oldRootScan.Add(time.Hour)
+			now := oldRootScan.Add(24 * time.Hour)
+			existing := RepoEntry{
+				ID:        "github.com/acme/existing",
+				RemoteURL: "https://example.com/acme/existing",
+				Tags:      []string{"keep"},
+				Locations: []RepoLocation{
+					{Path: "/repos/src/existing", LastSeenAt: oldRepoSeen},
+				},
+			}
 			catalog := &Catalog{
 				Version:   CatalogVersionV1,
 				UpdatedAt: oldRootScan.Add(-time.Hour),
@@ -118,17 +141,25 @@ func TestSyncCatalog_InspectionFailuresLeaveCatalogUnchanged(t *testing.T) {
 					{Path: "/repos/src", LastScannedAt: oldRootScan},
 				},
 				Repos: []RepoEntry{
+					existing,
 					{
-						ID:        "github.com/acme/existing",
-						RemoteURL: "https://example.com/acme/existing",
-						Tags:      []string{"keep"},
+						ID:        "github.com/acme/gone",
+						RemoteURL: "https://example.com/acme/gone",
+						Tags:      []string{},
 						Locations: []RepoLocation{
-							{Path: "/repos/src/existing", LastSeenAt: oldRepoSeen},
+							{Path: "/repos/src/gone", LastSeenAt: oldRepoSeen},
+						},
+					},
+					{
+						ID:        "github.com/acme/scratch",
+						RemoteURL: "https://example.com/acme/scratch",
+						Tags:      []string{},
+						Locations: []RepoLocation{
+							{Path: "/repos/src/scratch", LastSeenAt: oldRepoSeen},
 						},
 					},
 				},
 			}
-			before := cloneCatalogForSyncTest(catalog)
 
 			var progressEvents []struct {
 				processed int
@@ -150,14 +181,17 @@ func TestSyncCatalog_InspectionFailuresLeaveCatalogUnchanged(t *testing.T) {
 				if err := tt.failed[path]; err != nil {
 					return RepoMetadata{}, err
 				}
+				if path == "/repos/src/scratch" {
+					return RepoMetadata{}, ErrSkipRepository
+				}
 				return RepoMetadata{
 					ID:        "github.com/acme/healthy",
 					Path:      path,
 					RemoteURL: "https://example.com/acme/healthy",
 				}, nil
-			}, oldRootScan.Add(24*time.Hour))
-			if err == nil {
-				t.Fatal("SyncCatalog() error = nil, want inspection error")
+			}, now)
+			if !errors.Is(err, ErrInspectionFailed) {
+				t.Fatalf("SyncCatalog() error = %v, want %v", err, ErrInspectionFailed)
 			}
 
 			lastIndex := -1
@@ -171,8 +205,29 @@ func TestSyncCatalog_InspectionFailuresLeaveCatalogUnchanged(t *testing.T) {
 				}
 				lastIndex = index
 			}
-			if !reflect.DeepEqual(catalog, before) {
-				t.Fatalf("catalog changed after inspection failure:\n got: %#v\nwant: %#v", catalog, before)
+			if strings.Contains(err.Error(), "/repos/src/scratch") {
+				t.Fatalf("SyncCatalog() error = %q, want skipped repository left out", err)
+			}
+
+			byID := make(map[string]RepoEntry, len(catalog.Repos))
+			for _, repo := range catalog.Repos {
+				byID[repo.ID] = repo
+			}
+			if got := byID[existing.ID]; !reflect.DeepEqual(got, existing) {
+				t.Fatalf("failed repository entry = %#v, want unchanged %#v", got, existing)
+			}
+			healthy, ok := byID["github.com/acme/healthy"]
+			if !ok || len(healthy.Locations) != 1 || healthy.Locations[0].Path != "/repos/src/healthy" || !healthy.Locations[0].LastSeenAt.Equal(now) {
+				t.Fatalf("healthy repository entry = %#v, want location seen at %v", healthy, now)
+			}
+			if _, ok := byID["github.com/acme/gone"]; ok == tt.prune {
+				t.Fatalf("missing repository present = %v, want %v with prune = %v", ok, !tt.prune, tt.prune)
+			}
+			if _, ok := byID["github.com/acme/scratch"]; !ok {
+				t.Fatal("skipped repository lost its catalog entry")
+			}
+			if len(catalog.Roots) != 1 || !catalog.Roots[0].LastScannedAt.Equal(now) {
+				t.Fatalf("roots = %#v, want scanned root updated to %v", catalog.Roots, now)
 			}
 
 			maxProcessed := 0
@@ -189,19 +244,6 @@ func TestSyncCatalog_InspectionFailuresLeaveCatalogUnchanged(t *testing.T) {
 			}
 		})
 	}
-}
-
-func cloneCatalogForSyncTest(catalog *Catalog) *Catalog {
-	clone := *catalog
-	clone.Roots = append([]CatalogRoot{}, catalog.Roots...)
-	clone.Repos = make([]RepoEntry, len(catalog.Repos))
-	for i, repo := range catalog.Repos {
-		clone.Repos[i] = repo
-		clone.Repos[i].Tags = append([]string{}, repo.Tags...)
-		clone.Repos[i].Locations = append([]RepoLocation{}, repo.Locations...)
-	}
-
-	return &clone
 }
 
 func TestSyncCatalog_ReportsProgress(t *testing.T) {

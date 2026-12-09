@@ -10,18 +10,42 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-git/go-git/v5"
+	gitcfg "github.com/go-git/go-git/v5/config"
 	"github.com/spf13/cobra"
 
 	"github.com/zbiljic/fget/pkg/fconfig"
 	"github.com/zbiljic/fget/pkg/vconfig"
 )
 
-func TestRunConfigSync_DoesNotSaveCatalogOnInspectionError(t *testing.T) {
+func TestRunConfigSync_KeepsUninspectableLocationsAndSkipsReposWithoutOrigin(t *testing.T) {
 	tmp := t.TempDir()
 	scanRoot := filepath.Join(tmp, "repos")
 	malformedRepo := filepath.Join(scanRoot, "malformed")
 	if err := os.MkdirAll(filepath.Join(malformedRepo, ".git"), 0o755); err != nil {
 		t.Fatalf("MkdirAll(.git) error = %v", err)
+	}
+	scratchRepo := filepath.Join(scanRoot, "scratch")
+	if _, err := git.PlainInit(scratchRepo, false); err != nil {
+		t.Fatalf("PlainInit(scratch) error = %v", err)
+	}
+	emptiedRepo := filepath.Join(scanRoot, "emptied")
+	if _, err := git.PlainInit(emptiedRepo, false); err != nil {
+		t.Fatalf("PlainInit(emptied) error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(emptiedRepo, ".git", "config"), nil, 0o644); err != nil {
+		t.Fatalf("WriteFile(emptied config) error = %v", err)
+	}
+	healthyRepo := filepath.Join(scanRoot, "healthy")
+	healthy, err := git.PlainInit(healthyRepo, false)
+	if err != nil {
+		t.Fatalf("PlainInit(healthy) error = %v", err)
+	}
+	if _, err := healthy.CreateRemote(&gitcfg.RemoteConfig{
+		Name: git.DefaultRemoteName,
+		URLs: []string{"https://github.com/acme/healthy.git"},
+	}); err != nil {
+		t.Fatalf("CreateRemote(healthy) error = %v", err)
 	}
 
 	catalogPath := filepath.Join(tmp, "fget.catalog.yaml")
@@ -37,16 +61,20 @@ func TestRunConfigSync_DoesNotSaveCatalogOnInspectionError(t *testing.T) {
 				RemoteURL: "https://example.com/acme/existing",
 				Tags:      []string{"keep"},
 				Locations: []fconfig.RepoLocation{
-					{Path: filepath.Join(scanRoot, "existing"), LastSeenAt: oldTimestamp},
+					{Path: malformedRepo, LastSeenAt: oldTimestamp},
+				},
+			},
+			{
+				ID:        "github.com/acme/emptied",
+				RemoteURL: "https://example.com/acme/emptied",
+				Tags:      []string{},
+				Locations: []fconfig.RepoLocation{
+					{Path: emptiedRepo, LastSeenAt: oldTimestamp},
 				},
 			},
 		},
 	}); err != nil {
 		t.Fatalf("SaveCatalog() error = %v", err)
-	}
-	before, err := os.ReadFile(catalogPath)
-	if err != nil {
-		t.Fatalf("ReadFile(catalog before sync) error = %v", err)
 	}
 
 	if err := vconfig.SaveConfig(&fconfig.Config{
@@ -81,19 +109,35 @@ func TestRunConfigSync_DoesNotSaveCatalogOnInspectionError(t *testing.T) {
 	command := &cobra.Command{}
 	command.SetContext(context.Background())
 	err = runConfigSync(command, nil)
-	if err == nil {
-		t.Fatal("runConfigSync() error = nil, want inspection error")
+	if !errors.Is(err, fconfig.ErrInspectionFailed) {
+		t.Fatalf("runConfigSync() error = %v, want %v", err, fconfig.ErrInspectionFailed)
 	}
 	if !bytes.Contains([]byte(err.Error()), []byte(malformedRepo)) {
 		t.Fatalf("runConfigSync() error = %q, want repository path %q", err, malformedRepo)
 	}
-
-	after, err := os.ReadFile(catalogPath)
-	if err != nil {
-		t.Fatalf("ReadFile(catalog after sync) error = %v", err)
+	for _, skipped := range []string{scratchRepo, emptiedRepo} {
+		if bytes.Contains([]byte(err.Error()), []byte(skipped)) {
+			t.Fatalf("runConfigSync() error = %q, want repository without origin %q skipped", err, skipped)
+		}
 	}
-	if !bytes.Equal(after, before) {
-		t.Fatalf("catalog file changed after inspection error:\n before: %s\n after: %s", before, after)
+
+	catalog, err := fconfig.LoadCatalog(catalogPath)
+	if err != nil {
+		t.Fatalf("LoadCatalog() error = %v", err)
+	}
+	locations := make(map[string][]string, len(catalog.Repos))
+	for _, repo := range catalog.Repos {
+		for _, location := range repo.Locations {
+			locations[repo.ID] = append(locations[repo.ID], location.Path)
+		}
+	}
+	want := map[string][]string{
+		"github.com/acme/existing":                     {malformedRepo},
+		"github.com/acme/emptied":                      {emptiedRepo},
+		filepath.Join("github.com", "acme", "healthy"): {healthyRepo},
+	}
+	if !reflect.DeepEqual(locations, want) {
+		t.Fatalf("catalog locations = %#v, want %#v", locations, want)
 	}
 }
 

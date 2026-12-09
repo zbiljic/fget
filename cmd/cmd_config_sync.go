@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/go-git/go-git/v5"
 	art "github.com/plar/go-adaptive-radix-tree/v2"
 	"github.com/pterm/pterm"
 	"github.com/spf13/cobra"
@@ -113,11 +114,16 @@ func runConfigSync(cmd *cobra.Command, args []string) error {
 		inspectRepoMetadata,
 		time.Now().UTC(),
 	)
-	if err != nil {
+	if err != nil && !errors.Is(err, fconfig.ErrInspectionFailed) {
 		return err
 	}
 
 	if err := fconfig.SaveCatalog(config.Catalog.Path, catalog); err != nil {
+		return err
+	}
+
+	if err != nil {
+		ptermWarningMessageStyle.Printfln("catalog synced with warnings: %d repositories (%s)", len(catalog.Repos), config.Catalog.Path)
 		return err
 	}
 
@@ -222,6 +228,9 @@ func catalogScopeRoot(config *fconfig.EffectiveConfig) string {
 
 func inspectRepoMetadata(repoPath string) (fconfig.RepoMetadata, error) {
 	meta, err := inspectSyncRepoMetadata(repoPath)
+	if errors.Is(err, git.ErrRemoteNotFound) {
+		return fconfig.RepoMetadata{}, fconfig.ErrSkipRepository
+	}
 	if err != nil {
 		return fconfig.RepoMetadata{}, err
 	}
