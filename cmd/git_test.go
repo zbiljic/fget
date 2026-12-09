@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -40,6 +41,28 @@ func TestInspectSyncRepoMetadata(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("inspectSyncRepoMetadata() = %+v, want %+v", got, want)
+	}
+}
+
+func TestInspectSyncRepoMetadata_OriginWithoutURL(t *testing.T) {
+	t.Parallel()
+
+	repoDir := t.TempDir()
+	if _, err := git.PlainInit(repoDir, false); err != nil {
+		t.Fatalf("PlainInit() error = %v", err)
+	}
+	configPath := filepath.Join(repoDir, ".git", "config")
+	config, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("ReadFile(config) error = %v", err)
+	}
+	config = append(config, "[remote \"origin\"]\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"...)
+	if err := os.WriteFile(configPath, config, 0o644); err != nil {
+		t.Fatalf("WriteFile(config) error = %v", err)
+	}
+
+	if _, err := inspectSyncRepoMetadata(repoDir); err == nil || err.Error() != "empty repository remote URL" {
+		t.Fatalf("inspectSyncRepoMetadata() error = %v, want empty repository remote URL", err)
 	}
 }
 

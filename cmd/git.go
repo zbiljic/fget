@@ -115,9 +115,9 @@ func gitRepoRemoteConfigURL(repo *git.Repository) (*url.URL, error) {
 		return nil, err
 	}
 
-	if repoURL := remote.Config().URLs[0]; repoURL != "" {
+	if urls := remote.Config().URLs; len(urls) > 0 && urls[0] != "" {
 		// parse URI
-		parsedURI, err := giturls.Parse(repoURL)
+		parsedURI, err := giturls.Parse(urls[0])
 		if err != nil {
 			return nil, err
 		}
