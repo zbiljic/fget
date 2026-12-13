@@ -19,7 +19,11 @@ import (
 )
 
 func TestRunConfigSync_KeepsUninspectableLocationsAndSkipsReposWithoutOrigin(t *testing.T) {
-	tmp := t.TempDir()
+	// Resolve symlinks (macOS /var) so the catalog stores scope-relative paths on every platform.
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks() error = %v", err)
+	}
 	scanRoot := filepath.Join(tmp, "repos")
 	malformedRepo := filepath.Join(scanRoot, "malformed")
 	if err := os.MkdirAll(filepath.Join(malformedRepo, ".git"), 0o755); err != nil {
@@ -121,9 +125,9 @@ func TestRunConfigSync_KeepsUninspectableLocationsAndSkipsReposWithoutOrigin(t *
 		}
 	}
 
-	catalog, err := fconfig.LoadCatalog(catalogPath)
+	catalog, err := fconfig.LoadCatalogWithScope(catalogPath, tmp)
 	if err != nil {
-		t.Fatalf("LoadCatalog() error = %v", err)
+		t.Fatalf("LoadCatalogWithScope() error = %v", err)
 	}
 	locations := make(map[string][]string, len(catalog.Repos))
 	for _, repo := range catalog.Repos {
