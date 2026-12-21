@@ -20,7 +20,7 @@ require (
 	github.com/tevino/abool/v2 v2.1.0
 	github.com/thediveo/enumflag/v2 v2.2.1
 	github.com/whilp/git-urls v1.0.0
-	github.com/zbiljic/gitexec v0.0.0-20261116170453-158a53b87913
+	github.com/zbiljic/gitexec v0.0.0-20261215053549-c9fb34cc4c8f
 	golang.org/x/exp v0.0.0-20261211212107-2c960c75c82f
 	gopkg.in/yaml.v3 v3.0.1
 )
