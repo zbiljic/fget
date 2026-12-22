@@ -53,6 +53,6 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10.0.0
         with:
           version: v${{ env.GOLANGCI_LINT_VERSION }}
