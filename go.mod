@@ -3,7 +3,7 @@ module github.com/zbiljic/fget
 go 1.26.0
 
 require (
-	dario.cat/mergo v1.0.2
+	dario.cat/mergo v1.1.0
 	github.com/alitto/pond/v2 v2.7.3
 	github.com/cenkalti/backoff/v7 v7.0.3
 	github.com/charlievieth/fastwalk v1.0.14
